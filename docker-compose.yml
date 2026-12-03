@@ -18,12 +18,18 @@ services:
   nodered:
     image: nodered/node-red:4.1
     restart: unless-stopped
+    environment:
+      MARIADB_HOST: mariadb
+      MARIADB_DATABASE: "${MARIADB_DATABASE:-btl_web}"
+      MARIADB_USER: "${MARIADB_USER:-btl_user}"
+      MARIADB_PASSWORD: "${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in .env}"
     ports:
       - "127.0.0.1:1880:1880"
     volumes:
       - nodered_data:/data
     networks:
       - api
+      - database
 
   mariadb:
     image: mariadb:11.4

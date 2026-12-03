@@ -70,5 +70,82 @@
     "x": 750,
     "y": 120,
     "wires": []
+  },
+  {
+    "id": "c7357bd1fe4a2860",
+    "type": "tab",
+    "label": "Bài 2 · Lưu giao dịch MariaDB",
+    "disabled": false,
+    "info": ""
+  },
+  {
+    "id": "c7357bd1fe4a2861",
+    "type": "http in",
+    "z": "c7357bd1fe4a2860",
+    "name": "GET /api/finance/state",
+    "url": "/api/finance/state",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 210,
+    "y": 120,
+    "wires": [
+      [
+        "c7357bd1fe4a2863"
+      ]
+    ]
+  },
+  {
+    "id": "c7357bd1fe4a2862",
+    "type": "http in",
+    "z": "c7357bd1fe4a2860",
+    "name": "PUT /api/finance/state",
+    "url": "/api/finance/state",
+    "method": "put",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 210,
+    "y": 180,
+    "wires": [
+      [
+        "c7357bd1fe4a2863"
+      ]
+    ]
+  },
+  {
+    "id": "c7357bd1fe4a2863",
+    "type": "function",
+    "z": "c7357bd1fe4a2860",
+    "name": "Đọc và ghi theo khóa trình duyệt",
+    "func": "const bearer = /^Bearer ([a-f0-9]{64})$/.exec(msg.req.headers.authorization ?? \"\");\nconst maxTransactions = 1000;\nconst categories = {\n    expense: [\"Ăn uống\", \"Di chuyển\", \"Nhà ở\", \"Mua sắm\", \"Học tập\", \"Giải trí\", \"Sức khỏe\", \"Chi tiêu khác\"],\n    income: [\"Lương\", \"Học bổng\", \"Trợ cấp\", \"Thu nhập khác\"],\n};\n\nfunction respond(status, payload) {\n    msg.statusCode = status;\n    msg.headers = { \"Cache-Control\": \"private, no-store\", \"Content-Type\": \"application/json; charset=utf-8\" };\n    msg.payload = payload;\n    return msg;\n}\n\nfunction reject(status, code, message) {\n    return respond(status, { ok: false, error: { code, message } });\n}\n\nfunction validAmount(amount) {\n    return Number.isSafeInteger(amount) && amount > 0;\n}\n\nfunction validDate(date) {\n    if (typeof date !== \"string\" || !/^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}$/.test(date)) return false;\n    const parsed = new Date(date + \"T00:00:00Z\");\n    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;\n}\n\nfunction validTransaction(item, ids) {\n    if (!item || typeof item.id !== \"string\" || !/^[A-Za-z0-9_-]{1,64}$/.test(item.id) || ids.has(item.id)) {\n        return false;\n    }\n    ids.add(item.id);\n    return typeof item.name === \"string\" && item.name.trim() !== \"\" && item.name.length <= 100 &&\n        typeof item.type === \"string\" && Object.hasOwn(categories, item.type) && categories[item.type].includes(item.category) &&\n        validAmount(item.amount) && validDate(item.date);\n}\n\nconst selectState = `\n    SELECT w.revision, w.budget, t.client_id AS id, t.name, t.type, t.category,\n           t.amount, t.transaction_date AS date\n    FROM finance_workspaces AS w\n    LEFT JOIN transactions AS t ON t.owner_key = w.owner_key\n    WHERE w.owner_key = UNHEX(SHA2(?, 256))\n    ORDER BY t.transaction_date DESC, t.id DESC`;\n\nasync function readState(db, token) {\n    const [rows] = await db.execute(selectState, [token]);\n    const { revision = 0, budget = null } = rows[0] ?? {};\n    const transactions = rows.filter(({ id }) => id !== null)\n        .map(({ id, name, type, category, amount, date }) => ({ id, name, type, category, amount, date }));\n    return { revision, budget, transactions };\n}\n\nif (!bearer) return reject(401, \"KEY_REQUIRED\", \"Thiếu khóa truy cập của trình duyệt.\");\nconst token = bearer[1];\nconst pool = context.get(\"financeDb\");\nlet connection;\n\ntry {\n    if (msg.req.method === \"GET\") {\n        return respond(200, { ok: true, ...await readState(pool, token) });\n    }\n\n    const body = msg.payload;\n    if (!body || !Number.isInteger(body.revision) || body.revision < 0 || body.revision >= 4294967295 ||\n        !(body.budget === null || validAmount(body.budget)) || !Array.isArray(body.transactions)) {\n        return reject(400, \"INVALID_STATE\", \"Ngân sách hoặc danh sách giao dịch không hợp lệ.\");\n    }\n    if (body.transactions.length > maxTransactions) {\n        return reject(400, \"TOO_MANY_TRANSACTIONS\", \"Mỗi trình duyệt có thể lưu tối đa 1.000 giao dịch.\");\n    }\n    const ids = new Set();\n    if (!body.transactions.every((item) => validTransaction(item, ids))) {\n        return reject(400, \"INVALID_TRANSACTION\", \"Có giao dịch không hợp lệ. Kiểm tra tên, ngày, loại, danh mục và số tiền.\");\n    }\n\n    connection = await pool.getConnection();\n    await connection.beginTransaction();\n    await connection.execute(\n        \"INSERT INTO finance_workspaces (owner_key) VALUES (UNHEX(SHA2(?, 256))) ON DUPLICATE KEY UPDATE owner_key = owner_key\",\n        [token],\n    );\n    const [[workspace]] = await connection.execute(\n        \"SELECT revision FROM finance_workspaces WHERE owner_key = UNHEX(SHA2(?, 256)) FOR UPDATE\",\n        [token],\n    );\n    if (workspace.revision !== body.revision) {\n        await connection.rollback();\n        return reject(409, \"STALE_STATE\", \"Dữ liệu đã thay đổi ở một tab khác.\");\n    }\n\n    const before = await readState(connection, token);\n    const byId = new Map(before.transactions.map((item) => [item.id, item]));\n    const changed = body.transactions.filter((item) => {\n        const current = byId.get(item.id);\n        return !current || current.name !== item.name.trim() || current.type !== item.type ||\n            current.category !== item.category || current.amount !== item.amount || current.date !== item.date;\n    });\n    if (changed.length > 0) {\n        const values = changed.map(() => \"(UNHEX(SHA2(?, 256)), ?, ?, ?, ?, ?, ?)\").join(\", \");\n        const parameters = changed.flatMap(({ id, name, type, category, amount, date }) =>\n            [token, id, name.trim(), type, category, amount, date]);\n        await connection.execute(\n            `INSERT INTO transactions (owner_key, client_id, name, type, category, amount, transaction_date)\n             VALUES ${values}\n             ON DUPLICATE KEY UPDATE name = VALUES(name), type = VALUES(type),\n                 category = VALUES(category), amount = VALUES(amount), transaction_date = VALUES(transaction_date)`,\n            parameters,\n        );\n    }\n\n    const removed = before.transactions.filter(({ id }) => !ids.has(id)).map(({ id }) => id);\n    if (removed.length > 0) {\n        const placeholders = removed.map(() => \"?\").join(\", \");\n        await connection.execute(\n            `DELETE FROM transactions WHERE owner_key = UNHEX(SHA2(?, 256)) AND client_id IN (${placeholders})`,\n            [token, ...removed],\n        );\n    }\n\n    await connection.execute(\n        \"UPDATE finance_workspaces SET budget = ?, revision = revision + 1 WHERE owner_key = UNHEX(SHA2(?, 256))\",\n        [body.budget, token],\n    );\n    const saved = await readState(connection, token);\n    await connection.commit();\n    return respond(200, { ok: true, ...saved });\n} catch (error) {\n    if (connection) {\n        try {\n            await connection.rollback();\n        } catch {\n            connection.destroy();\n            connection = null;\n        }\n    }\n    node.warn(\"MariaDB finance state: \" + (error.code ?? \"UNKNOWN\"));\n    return reject(503, \"DATABASE_UNAVAILABLE\", \"Chưa thể kết nối dữ liệu. Vui lòng thử lại.\");\n} finally {\n    connection?.release();\n}",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "const pool = mysql.createPool({\n    host: env.get(\"MARIADB_HOST\"),\n    database: env.get(\"MARIADB_DATABASE\"),\n    user: env.get(\"MARIADB_USER\"),\n    password: env.get(\"MARIADB_PASSWORD\"),\n    connectionLimit: 5,\n    queueLimit: 20,\n    connectTimeout: 5000,\n    maxPreparedStatements: 64,\n    dateStrings: true,\n    decimalNumbers: true,\n}).promise();\ncontext.set(\"financeDb\", pool);",
+    "finalize": "const pool = context.get(\"financeDb\");\ncontext.set(\"financeDb\", null);\nreturn pool?.end();",
+    "libs": [
+      {
+        "var": "mysql",
+        "module": "mysql2"
+      }
+    ],
+    "x": 500,
+    "y": 120,
+    "wires": [
+      [
+        "c7357bd1fe4a2864"
+      ]
+    ]
+  },
+  {
+    "id": "c7357bd1fe4a2864",
+    "type": "http response",
+    "z": "c7357bd1fe4a2860",
+    "name": "Trả trạng thái JSON",
+    "statusCode": "",
+    "headers": {},
+    "x": 760,
+    "y": 120,
+    "wires": []
   }
 ]

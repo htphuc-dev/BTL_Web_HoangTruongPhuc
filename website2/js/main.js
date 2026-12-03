@@ -5,7 +5,8 @@ const categories = {
     income: ["Lương", "Học bổng", "Trợ cấp", "Thu nhập khác"],
 };
 const typeLabels = { expense: "Chi tiêu", income: "Thu nhập" };
-const storageKey = "personal-finance-v1";
+const legacyStorageKey = "personal-finance-v1";
+const workspaceStorageKey = "personal-finance-db-key-v1";
 const formatCurrency = new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND" });
 const formatDate = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short" });
 const formatPercentage = new Intl.NumberFormat("vi-VN", { style: "percent", maximumFractionDigits: 2 });
@@ -13,6 +14,7 @@ const formatPercentage = new Intl.NumberFormat("vi-VN", { style: "percent", maxi
 const transactionForm = document.querySelector("#transaction-form");
 const { name: nameField, type: typeField, category: categoryField, date: dateField } = transactionForm.elements;
 const budgetForm = document.querySelector("#budget-form");
+const storageNotice = document.querySelector("#storage-notice");
 const rows = document.querySelector("#transaction-rows");
 const transactionFeedback = document.querySelector("#transaction-feedback");
 const tableFeedback = document.querySelector("#table-feedback");
@@ -36,44 +38,137 @@ const budgetStatus = document.querySelector("#budget-status");
 const budgetMessage = document.querySelector("#budget-analysis-message");
 const budgetDetails = document.querySelector("#budget-analysis-details");
 
-let state = { budget: null, transactions: [] };
-let canPersist = true;
+let state = { revision: 0, budget: null, transactions: [] };
+let workspaceKey;
+let dataReady = false;
+let isSaving = false;
 let editingId = null;
 let analysisController = null;
 let hasAnalysis = false;
 
-function showStorageWarning() {
-    canPersist = false;
-    const warning = document.querySelector("#storage-notice");
-    warning.textContent = "Không thể lưu dữ liệu trên trình duyệt. Các thay đổi hiện tại chỉ có trong phiên này.";
-    warning.hidden = false;
-    document.querySelector("#storage-description").textContent = "Dữ liệu hiện tại chỉ có trong phiên này.";
+function showStorageNotice(message) {
+    storageNotice.textContent = message;
+    storageNotice.hidden = !message;
 }
 
-function readStorage() {
-    if (!canPersist) return;
+function updateAvailability() {
+    const canEdit = dataReady && !isSaving;
+    for (const control of [...transactionForm.elements, ...budgetForm.elements, ...rows.querySelectorAll("button")]) {
+        control.disabled = !canEdit;
+    }
+    analyzeButton.disabled = !canEdit || Boolean(analysisController);
+}
+
+function getWorkspaceKey() {
+    const saved = localStorage.getItem(workspaceStorageKey);
+    if (saved && /^[a-f0-9]{64}$/.test(saved)) return saved;
+
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const key = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem(workspaceStorageKey, key);
+    return key;
+}
+
+async function requestState(nextState, signal = AbortSignal.timeout(10000)) {
+    const headers = { Authorization: `Bearer ${workspaceKey}` };
+    if (nextState) headers["Content-Type"] = "application/json";
+    const response = await fetch("/api/finance/state", {
+        method: nextState ? "PUT" : "GET",
+        headers,
+        body: nextState ? JSON.stringify(nextState) : undefined,
+        cache: "no-store",
+        signal,
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || result?.ok !== true) {
+        const error = new Error(result?.error?.message ?? "Chưa thể truy cập dữ liệu. Vui lòng thử lại.");
+        error.status = response.status;
+        throw error;
+    }
+    const { revision, budget, transactions } = result;
+    return { revision, budget, transactions };
+}
+
+async function loadState() {
+    updateAvailability();
+    showStorageNotice("Đang tải giao dịch và ngân sách…");
 
     try {
-        const saved = localStorage.getItem(storageKey);
-        const data = saved === null ? { budget: null, transactions: [] } : JSON.parse(saved);
-        if (!Array.isArray(data?.transactions)) throw new Error("Invalid transaction data");
-        state = data;
+        workspaceKey = getWorkspaceKey();
     } catch {
-        showStorageWarning();
+        showStorageNotice("Hãy cho phép trang lưu khóa trên trình duyệt, rồi tải lại trang để truy cập dữ liệu.");
+        return;
+    }
+
+    try {
+        state = await requestState();
+        showStorageNotice("");
+        if (state.revision === 0) {
+            const saved = localStorage.getItem(legacyStorageKey);
+            let legacy;
+            if (saved !== null) {
+                try {
+                    legacy = JSON.parse(saved);
+                } catch (error) {
+                    showStorageNotice("Không đọc được dữ liệu cũ. Bản cũ vẫn còn trên trình duyệt.");
+                }
+            }
+            if (legacy && (legacy.budget !== null || legacy.transactions?.length > 0)) {
+                try {
+                    state = await requestState({
+                        revision: state.revision,
+                        budget: legacy.budget,
+                        transactions: legacy.transactions,
+                    });
+                } catch (error) {
+                    if (error.status === 409) state = await requestState();
+                    else if (error.status === 400) {
+                        showStorageNotice("Dữ liệu cũ chưa được chuyển vì có mục không hợp lệ hoặc vượt giới hạn. Bản cũ vẫn còn trên trình duyệt.");
+                    }
+                    else {
+                        showStorageNotice("Chưa chuyển được dữ liệu cũ. Dữ liệu trên trình duyệt vẫn còn. Tải lại trang để thử lại.");
+                        return;
+                    }
+                }
+            }
+        }
+        dataReady = true;
+        render();
+    } catch {
+        showStorageNotice("Chưa tải được dữ liệu từ MariaDB. Vui lòng tải lại trang.");
+    } finally {
+        updateAvailability();
     }
 }
 
-function saveState(nextState) {
-    state = nextState;
-    if (canPersist) {
-        try {
-            localStorage.setItem(storageKey, JSON.stringify(state));
-        } catch {
-            showStorageWarning();
-        }
-    }
+async function saveState(nextState, feedback) {
+    if (!dataReady || isSaving) return false;
+    isSaving = true;
     invalidateAnalysis();
-    render();
+    updateAvailability();
+    feedback.textContent = "Đang lưu…";
+    try {
+        state = await requestState(nextState);
+        render();
+        return true;
+    } catch (error) {
+        feedback.textContent = error.status
+            ? error.message
+            : "Chưa xác nhận được thay đổi. Hãy thử lại hoặc tải lại trang.";
+        if (error.status === 409) {
+            try {
+                state = await requestState();
+                render();
+                feedback.textContent = "Dữ liệu vừa thay đổi ở tab khác. Hãy kiểm tra danh sách rồi thử lại.";
+            } catch {
+                feedback.textContent = "Dữ liệu vừa thay đổi ở tab khác. Hãy tải lại trang để đồng bộ.";
+            }
+        }
+        return false;
+    } finally {
+        isSaving = false;
+        updateAvailability();
+    }
 }
 
 function amountIsValid(amount) {
@@ -167,8 +262,9 @@ function editTransaction(transaction) {
     nameField.focus({ preventScroll: true });
 }
 
-transactionForm.addEventListener("submit", (event) => {
+transactionForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (!dataReady || isSaving) return;
     const formData = new FormData(transactionForm);
     const name = formData.get("name").trim();
     const amount = Number(formData.get("amount"));
@@ -189,10 +285,8 @@ transactionForm.addEventListener("submit", (event) => {
         return;
     }
 
-    readStorage();
     if (editingId && !state.transactions.some(({ id }) => id === editingId)) {
         resetTransactionForm();
-        render();
         transactionFeedback.textContent = "Giao dịch này đã bị xóa.";
         return;
     }
@@ -209,30 +303,29 @@ transactionForm.addEventListener("submit", (event) => {
         ? state.transactions.map((item) => item.id === editingId ? transaction : item)
         : [transaction, ...state.transactions];
     const message = editingId ? "Đã cập nhật giao dịch." : "Đã thêm giao dịch.";
-    saveState({ ...state, transactions });
+    if (!await saveState({ ...state, transactions }, transactionFeedback)) return;
     resetTransactionForm();
     transactionFeedback.textContent = message;
 });
 
-budgetForm.addEventListener("submit", (event) => {
+budgetForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (!dataReady || isSaving) return;
     const budget = budgetForm.elements.budget.valueAsNumber;
     const feedback = document.querySelector("#budget-feedback");
     if (!amountIsValid(budget)) {
         feedback.textContent = "Nhập ngân sách là số nguyên dương hợp lệ.";
         return;
     }
-    readStorage();
-    saveState({ ...state, budget });
+    if (!await saveState({ ...state, budget }, feedback)) return;
     budgetForm.reset();
     feedback.textContent = "Đã cập nhật ngân sách.";
 });
 
-rows.addEventListener("click", (event) => {
+rows.addEventListener("click", async (event) => {
     const button = event.target.closest("button[data-action]");
-    if (!button) return;
+    if (!button || !dataReady || isSaving) return;
 
-    readStorage();
     const transaction = state.transactions.find(({ id }) => id === button.dataset.id);
     if (!transaction) {
         render();
@@ -245,15 +338,15 @@ rows.addEventListener("click", (event) => {
     }
     if (!window.confirm(`Xóa giao dịch “${transaction.name}”?`)) return;
 
-    readStorage();
     const transactions = state.transactions.filter(({ id }) => id !== transaction.id);
+    if (!await saveState({ ...state, transactions }, tableFeedback)) return;
     if (editingId === transaction.id) resetTransactionForm();
-    saveState({ ...state, transactions });
     tableFeedback.textContent = "Đã xóa giao dịch.";
     document.querySelector(".table-scroll").focus({ preventScroll: true });
 });
 
 document.querySelector("#new-transaction-link").addEventListener("click", () => {
+    if (isSaving) return;
     if (editingId) resetTransactionForm();
     nameField.focus({ preventScroll: true });
 });
@@ -294,7 +387,6 @@ function invalidateAnalysis() {
     if (!analysisController && !hasAnalysis) return;
     analysisController?.abort();
     analysisController = null;
-    analyzeButton.disabled = false;
     clearAnalysis("Dữ liệu đã thay đổi. Bấm Phân tích chi tiêu để cập nhật.");
 }
 
@@ -364,11 +456,8 @@ function showAnalysis(result) {
 }
 
 analyzeButton.addEventListener("click", async () => {
-    if (analysisController) return;
+    if (!dataReady || isSaving || analysisController) return;
 
-    readStorage();
-    render();
-    const { budget, transactions } = state;
     const controller = new AbortController();
     analysisController = controller;
     analyzeButton.disabled = true;
@@ -376,6 +465,11 @@ analyzeButton.addEventListener("click", async () => {
     const timeout = setTimeout(() => controller.abort(), 10000);
 
     try {
+        const current = await requestState(undefined, controller.signal);
+        if (analysisController !== controller) return;
+        state = current;
+        render();
+        const { budget, transactions } = current;
         const response = await fetch("/api/finance/analyze", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -401,7 +495,7 @@ analyzeButton.addEventListener("click", async () => {
         clearTimeout(timeout);
         if (analysisController === controller) {
             analysisController = null;
-            analyzeButton.disabled = false;
+            updateAvailability();
         }
     }
 });
@@ -415,14 +509,7 @@ function updateNavigation() {
 }
 
 window.addEventListener("hashchange", updateNavigation);
-window.addEventListener("storage", (event) => {
-    if (event.key !== storageKey && event.key !== null) return;
-    readStorage();
-    invalidateAnalysis();
-    render();
-});
 
-readStorage();
 resetTransactionForm();
 updateNavigation();
-render();
+loadState();
