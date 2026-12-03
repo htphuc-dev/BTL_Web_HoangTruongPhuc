@@ -7,8 +7,8 @@
     <meta name="theme-color" content="#f4f8f7">
     <title>Sổ chi tiêu — Personal Finance</title>
     <link rel="icon" href="data:,">
-    <link rel="stylesheet" href="/css/style.css">
-    <script src="/js/main.js" defer></script>
+    <link rel="stylesheet" href="/css/style.css?v=finance-api-json">
+    <script src="/js/main.js?v=finance-api-json" defer></script>
 </head>
 <body>
     <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -61,7 +61,7 @@
                             <h2>Tổng thu nhập</h2>
                             <span class="metric-icon"><svg class="icon" aria-hidden="true"><use href="#icon-income"></use></svg></span>
                         </div>
-                        <p class="metric-value" aria-hidden="true">—</p>
+                        <p class="metric-value" data-metric="totalIncome" aria-hidden="true">—</p>
                         <p class="metric-status">Chờ kết quả phân tích</p>
                     </article>
                     <article class="metric metric-expense">
@@ -69,7 +69,7 @@
                             <h2>Tổng chi tiêu</h2>
                             <span class="metric-icon"><svg class="icon" aria-hidden="true"><use href="#icon-expense"></use></svg></span>
                         </div>
-                        <p class="metric-value" aria-hidden="true">—</p>
+                        <p class="metric-value" data-metric="totalExpense" aria-hidden="true">—</p>
                         <p class="metric-status">Chờ kết quả phân tích</p>
                     </article>
                     <article class="metric metric-balance">
@@ -77,7 +77,7 @@
                             <h2>Số dư hiện tại</h2>
                             <span class="metric-icon"><svg class="icon" aria-hidden="true"><use href="#icon-wallet"></use></svg></span>
                         </div>
-                        <p class="metric-value" aria-hidden="true">—</p>
+                        <p class="metric-value" data-metric="balance" aria-hidden="true">—</p>
                         <p class="metric-status">Chờ kết quả phân tích</p>
                     </article>
                 </div>
@@ -132,15 +132,30 @@
                             <p>Theo danh mục</p>
                         </div>
                         <div class="analysis-body">
-                            <div class="chart-placeholder" aria-hidden="true">
-                                <svg class="icon"><use href="#icon-chart"></use></svg>
+                            <div class="analysis-placeholder" id="analysis-placeholder">
+                                <div class="chart-placeholder" aria-hidden="true">
+                                    <svg class="icon"><use href="#icon-chart"></use></svg>
+                                </div>
+                                <p class="chart-title" id="chart-title">Chờ kết quả phân tích</p>
                             </div>
-                            <p class="chart-title">Chờ kết quả phân tích</p>
-                            <p class="chart-detail" id="analysis-feedback" role="status">Biểu đồ sẽ hiển thị khi dịch vụ phân tích sẵn sàng.</p>
+                            <figure class="expense-breakdown" id="expense-breakdown" hidden>
+                                <svg class="expense-chart" viewBox="0 0 128 128" aria-hidden="true">
+                                    <circle class="chart-track" cx="64" cy="64" r="50"/>
+                                    <g id="expense-arcs" transform="rotate(-90 64 64)"></g>
+                                    <text x="64" y="64" text-anchor="middle" dominant-baseline="central">Chi tiêu</text>
+                                </svg>
+                                <ul class="expense-legend" id="expense-legend" aria-label="Số tiền và tỷ lệ chi theo danh mục"></ul>
+                                <figcaption id="top-expense-category"></figcaption>
+                            </figure>
+                            <p class="chart-detail" id="analysis-feedback" role="status">Bấm Phân tích chi tiêu để xem kết quả.</p>
                         </div>
                         <button class="button button-secondary" id="analyze-button" type="button">
                             <svg class="icon" aria-hidden="true"><use href="#icon-chart"></use></svg>Phân tích chi tiêu
                         </button>
+                        <details class="analysis-json" id="analysis-json" hidden>
+                            <summary>Xem JSON phản hồi</summary>
+                            <pre id="analysis-json-content"></pre>
+                        </details>
                     </section>
                 </div>
 
@@ -159,9 +174,13 @@
                         </div>
                         <button class="button button-primary" type="submit">Lưu ngân sách</button>
                     </form>
-                    <div class="budget-status">
+                    <div class="budget-status" id="budget-status">
                         <svg class="icon" aria-hidden="true"><use href="#icon-alert"></use></svg>
-                        <p><strong>Cảnh báo ngân sách</strong><span>Chờ kết quả phân tích để đối chiếu chi tiêu với ngân sách.</span></p>
+                        <p>
+                            <strong>Cảnh báo ngân sách</strong>
+                            <span id="budget-analysis-message">Chờ kết quả phân tích để đối chiếu chi tiêu với ngân sách.</span>
+                            <span id="budget-analysis-details" hidden></span>
+                        </p>
                     </div>
                     <p class="form-feedback" id="budget-feedback" role="status"></p>
                 </section>

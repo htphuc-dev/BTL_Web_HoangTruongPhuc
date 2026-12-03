@@ -8,6 +8,7 @@ const typeLabels = { expense: "Chi tiêu", income: "Thu nhập" };
 const storageKey = "personal-finance-v1";
 const formatCurrency = new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND" });
 const formatDate = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short" });
+const formatPercentage = new Intl.NumberFormat("vi-VN", { style: "percent", maximumFractionDigits: 2 });
 
 const transactionForm = document.querySelector("#transaction-form");
 const { name: nameField, type: typeField, category: categoryField, date: dateField } = transactionForm.elements;
@@ -19,10 +20,27 @@ const cancelEdit = document.querySelector("#cancel-edit");
 const entryTitle = document.querySelector("#entry-title");
 const submitTransaction = transactionForm.querySelector('button[type="submit"]');
 const navigationLinks = document.querySelectorAll(".navigation a");
+const analyzeButton = document.querySelector("#analyze-button");
+const metricValues = document.querySelectorAll("[data-metric]");
+const metricStatuses = document.querySelectorAll(".metric-status");
+const analysisPlaceholder = document.querySelector("#analysis-placeholder");
+const analysisTitle = document.querySelector("#chart-title");
+const analysisFeedback = document.querySelector("#analysis-feedback");
+const analysisJson = document.querySelector("#analysis-json");
+const analysisJsonContent = document.querySelector("#analysis-json-content");
+const expenseBreakdown = document.querySelector("#expense-breakdown");
+const expenseArcs = document.querySelector("#expense-arcs");
+const expenseLegend = document.querySelector("#expense-legend");
+const topExpenseCategory = document.querySelector("#top-expense-category");
+const budgetStatus = document.querySelector("#budget-status");
+const budgetMessage = document.querySelector("#budget-analysis-message");
+const budgetDetails = document.querySelector("#budget-analysis-details");
 
 let state = { budget: null, transactions: [] };
 let canPersist = true;
 let editingId = null;
+let analysisController = null;
+let hasAnalysis = false;
 
 function showStorageWarning() {
     canPersist = false;
@@ -54,6 +72,7 @@ function saveState(nextState) {
             showStorageWarning();
         }
     }
+    invalidateAnalysis();
     render();
 }
 
@@ -247,9 +266,144 @@ cancelEdit.addEventListener("click", () => {
 typeField.addEventListener("change", () => setCategories());
 nameField.addEventListener("input", () => nameField.setCustomValidity(""));
 
-// Bài tập 2 sẽ kết nối nút này với API Node-RED trên /api/.
-document.querySelector("#analyze-button").addEventListener("click", () => {
-    document.querySelector("#analysis-feedback").textContent = "Dịch vụ phân tích sẽ được kết nối trong bài tập 2.";
+function clearAnalysis(message) {
+    hasAnalysis = false;
+    for (const value of metricValues) {
+        value.textContent = "—";
+        value.setAttribute("aria-hidden", "true");
+    }
+    for (const status of metricStatuses) status.textContent = "Chờ kết quả phân tích";
+
+    expenseBreakdown.hidden = true;
+    expenseArcs.replaceChildren();
+    expenseLegend.replaceChildren();
+    topExpenseCategory.textContent = "";
+    analysisPlaceholder.hidden = false;
+    analysisTitle.textContent = "Chờ kết quả phân tích";
+    analysisFeedback.textContent = message;
+    analysisJson.hidden = true;
+    analysisJson.open = false;
+    analysisJsonContent.textContent = "";
+
+    delete budgetStatus.dataset.status;
+    budgetMessage.textContent = "Chờ kết quả phân tích để đối chiếu chi tiêu với ngân sách.";
+    budgetDetails.hidden = true;
+}
+
+function invalidateAnalysis() {
+    if (!analysisController && !hasAnalysis) return;
+    analysisController?.abort();
+    analysisController = null;
+    analyzeButton.disabled = false;
+    clearAnalysis("Dữ liệu đã thay đổi. Bấm Phân tích chi tiêu để cập nhật.");
+}
+
+function showExpenseChart(result) {
+    const colors = ["#087c69", "#3a669c", "#a35139", "#80639c", "#4d7e46", "#aa6c21", "#aa5278", "#526963"];
+    // Vị trí cung dựa trên số tiền đã tổng hợp từ API. Tỷ lệ hiển thị lấy trực tiếp từ kết quả.
+    let offset = 0;
+    for (const [index, entry] of result.expenseByCategory.entries()) {
+        const color = colors[index % colors.length];
+        const arc = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        arc.setAttribute("cx", "64");
+        arc.setAttribute("cy", "64");
+        arc.setAttribute("r", "50");
+        arc.setAttribute("pathLength", result.summary.totalExpense);
+        arc.setAttribute("stroke", color);
+        arc.setAttribute("stroke-dasharray", `${entry.amount} ${result.summary.totalExpense}`);
+        arc.setAttribute("stroke-dashoffset", -offset);
+        expenseArcs.append(arc);
+        offset += entry.amount;
+
+        const row = document.createElement("li");
+        const swatch = document.createElement("span");
+        swatch.className = "legend-swatch";
+        swatch.style.backgroundColor = color;
+        swatch.setAttribute("aria-hidden", "true");
+        const category = document.createElement("span");
+        category.textContent = entry.category;
+        const value = document.createElement("span");
+        value.className = "legend-value";
+        value.textContent = `${formatCurrency.format(entry.amount)} · ${formatPercentage.format(entry.percentage / 100)}`;
+        row.append(swatch, category, value);
+        expenseLegend.append(row);
+    }
+
+    const top = result.topExpenseCategory;
+    topExpenseCategory.textContent = top ? `Chi nhiều nhất: ${top.category} · ${formatCurrency.format(top.amount)}` : "";
+    expenseBreakdown.hidden = result.expenseByCategory.length === 0;
+    analysisPlaceholder.hidden = !expenseBreakdown.hidden;
+    analysisTitle.textContent = "Chưa có khoản chi";
+}
+
+function showAnalysis(result) {
+    const { summary, budget } = result;
+    for (const value of metricValues) {
+        value.textContent = formatCurrency.format(summary[value.dataset.metric]);
+        value.removeAttribute("aria-hidden");
+    }
+    const count = summary.transactionCount;
+    for (const status of metricStatuses) {
+        status.textContent = count === 0 ? "Chưa có giao dịch" : `Từ ${count} giao dịch đã lưu`;
+    }
+
+    showExpenseChart(result);
+    budgetStatus.dataset.status = budget.status;
+    budgetMessage.textContent = budget.message;
+    budgetDetails.hidden = budget.limit === null;
+    if (!budgetDetails.hidden) {
+        const available = budget.remaining < 0
+            ? `vượt ${formatCurrency.format(-budget.remaining)}`
+            : `còn ${formatCurrency.format(budget.remaining)}`;
+        budgetDetails.textContent = `Đã dùng ${formatPercentage.format(budget.usedPercentage / 100)} · ${available}`;
+    }
+    analysisFeedback.textContent = count === 0 ? "Chưa có giao dịch để phân tích." : "Đã cập nhật kết quả phân tích.";
+    analysisJsonContent.textContent = JSON.stringify(result, null, 2);
+    analysisJson.hidden = false;
+    hasAnalysis = true;
+}
+
+analyzeButton.addEventListener("click", async () => {
+    if (analysisController) return;
+
+    readStorage();
+    render();
+    const { budget, transactions } = state;
+    const controller = new AbortController();
+    analysisController = controller;
+    analyzeButton.disabled = true;
+    clearAnalysis("Đang phân tích chi tiêu…");
+    const timeout = setTimeout(() => controller.abort(), 10000);
+
+    try {
+        const response = await fetch("/api/finance/analyze", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                budget,
+                transactions: transactions.map(({ type, category, amount }) => ({ type, category, amount })),
+            }),
+            signal: controller.signal,
+        });
+        const result = await response.json().catch(() => null);
+        if (analysisController !== controller) return;
+        if (!response.ok || result?.ok !== true) {
+            analysisFeedback.textContent = result?.error?.message ?? "Dịch vụ phân tích chưa trả được kết quả. Vui lòng thử lại.";
+            return;
+        }
+        showAnalysis(result);
+    } catch {
+        if (analysisController !== controller) return;
+        clearAnalysis(controller.signal.aborted
+            ? "Đã hết thời gian chờ kết quả. Vui lòng thử lại."
+            : "Không nhận được kết quả phân tích. Vui lòng thử lại.");
+    } finally {
+        clearTimeout(timeout);
+        if (analysisController === controller) {
+            analysisController = null;
+            analyzeButton.disabled = false;
+        }
+    }
 });
 
 function updateNavigation() {
@@ -264,6 +418,7 @@ window.addEventListener("hashchange", updateNavigation);
 window.addEventListener("storage", (event) => {
     if (event.key !== storageKey && event.key !== null) return;
     readStorage();
+    invalidateAnalysis();
     render();
 });
 
