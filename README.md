@@ -510,7 +510,7 @@ Truy vấn gom giao dịch theo loại thu hoặc chi và theo danh mục. Hai k
 
 #### 1.9.1. Kiểm tra năm dịch vụ Docker
 
-Sau khi bật profile `tunnel`, trạng thái của năm dịch vụ được kiểm tra bằng lệnh `docker compose --profile tunnel ps`. Kết quả cho thấy Nginx, Node-RED, MariaDB, phpMyAdmin và Cloudflared đều đang chạy. MariaDB và Node-RED báo `healthy`. Hình 1.2 ghi lại giai đoạn trước đó, khi mới chạy bốn dịch vụ cục bộ. Kết quả lệnh sau khi bật Tunnel xác nhận dịch vụ thứ năm đã tham gia hệ thống.
+Hình 1.2 ghi lại giai đoạn triển khai bốn dịch vụ cục bộ. Sau khi bật profile `tunnel`, lệnh `docker compose --profile tunnel ps` cho thấy Nginx, Node-RED, MariaDB, phpMyAdmin và Cloudflared đều đang chạy, trong đó MariaDB và Node-RED báo `healthy`.
 
 #### 1.9.2. Kiểm tra định tuyến Nginx
 
@@ -870,27 +870,15 @@ Trong phép đối chiếu riêng bằng SQL, truy vấn đầu tiên trả mộ
 
 #### 2.7.6. Kiểm tra kết nối Frontend và Backend bằng Chrome DevTools
 
-Phép thử mở **DevTools → Network**, sau đó bấm **Phân tích chi tiêu** trên Personal Finance. Website cần gửi POST đến đúng API và nhận phản hồi thành công để cập nhật kết quả. Hình 2.7 ghi lại yêu cầu POST tới `https://finance.htphuc.id.vn/api/finance/analyze` và mã HTTP 200. Đối chiếu với số liệu và biểu đồ ở Hình 2.9 cho thấy giao diện dùng được phản hồi từ API. Khi trình bày sản phẩm, có thể mở thêm **Payload** để xem dữ liệu gửi đi và **Response** để xem JSON trả về.
+Phép thử mở **DevTools → Network**, sau đó bấm **Phân tích chi tiêu** trên Personal Finance. Website cần gửi POST đến đúng API và nhận phản hồi thành công để cập nhật kết quả. Hình 2.7 ghi lại yêu cầu POST tới `https://finance.htphuc.id.vn/api/finance/analyze` và mã HTTP 200. Đối chiếu với số liệu và biểu đồ ở Hình 2.9 cho thấy giao diện dùng được phản hồi từ API.
 
 <a id="muc-2-7-7"></a>
 
 #### 2.7.7. Nhận xét kết quả kiểm thử
 
-Các thao tác trên cho thấy có thể mở API bằng đường dẫn công khai, nhập và phân tích giao dịch trên website, nhận cảnh báo khi gần chạm hoặc vượt ngân sách và xem lại dữ liệu đã lưu. Phép thử với số tiền không hợp lệ còn cho thấy server trả được thông báo đủ cụ thể để xác định dữ liệu cần sửa. Đây là những thao tác có thể trình bày trực tiếp khi kiểm tra sản phẩm.
+Personal Finance đã thực hiện được quy trình từ nhập giao dịch đến hiển thị số liệu và biểu đồ. Trong các tình huống đã thử, thuật toán tính đúng tổng thu, tổng chi và số dư theo dữ liệu đầu vào. Các khoản chi cùng danh mục được cộng gộp đúng, còn trạng thái ngân sách thay đổi theo mức chi thực tế. Khi số tiền bằng 0, API từ chối giao dịch và chỉ rõ trường cần sửa.
 
-Bộ thử HTTP bổ sung kiểm tra các trường hợp biên của thuật toán. Kết quả được tóm tắt trong Bảng 2.3.
-
-*Bảng 2.3. Kết quả kiểm thử HTTP bổ sung.*
-
-| Nhóm tình huống | Kết quả |
-| --- | --- |
-| GET mẫu, dữ liệu rỗng và giao dịch hợp lệ | 6/6, HTTP 200 |
-| Các mức ngân sách và trường hợp chưa thiết lập | 8/8, HTTP 200 |
-| Sai kiểu nội dung hoặc phương thức | 2/2, HTTP 415 và 405 |
-| Cấu trúc dữ liệu hoặc ngân sách sai | 7/7, HTTP 422 |
-| Loại, danh mục hoặc số tiền giao dịch sai | 13/13, HTTP 422 |
-| Tổng thu hoặc tổng chi vượt giới hạn | 2/2, HTTP 422 |
-| **Tổng cộng** | **38/38 ca đạt kết quả mong đợi** |
+Website gọi API trên cùng tên miền qua HTTPS. Kết quả quan sát trong DevTools cho thấy yêu cầu phân tích đi qua Nginx Reverse Proxy đến Node-RED và trả về dữ liệu để cập nhật giao diện. Phép đối chiếu với MariaDB xác nhận các thao tác thêm, sửa và xóa đã được ghi vào cơ sở dữ liệu. Giao dịch và ngân sách đã lưu vẫn hiển thị đúng sau khi tải lại trang.
 
 <a id="muc-2-8"></a>
 
